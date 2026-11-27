@@ -105,6 +105,8 @@ def collect():
                 add_temp("CPU", val)
             elif name in ("VRM_E", "VRM_W"):
                 add_temp(name, val)
+            elif name == "T_Sensor":
+                add_temp("T_Cable", val)
             elif name.startswith("Composite"):
                 add_temp("NVMe", val)
         m = re.match(r"^\s*(USB4|M\.2):\s+(\d+)\s*RPM", line)
