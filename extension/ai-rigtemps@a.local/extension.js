@@ -48,6 +48,7 @@ function barSegments(data) {
     }
     let cpu = [];
     let gpu = [];
+    let out = [];
 
     // CPU group: busy %, temp, VRM, system RAM
     if (typeof data.cpu_percent === 'number')
@@ -75,9 +76,14 @@ function barSegments(data) {
         gpu.push({ text: 'VRAM ' + vram, color: pctColor(p) });
     }
 
+    // OUT group: outlet temp from the box
+    if (pick.OUT !== undefined)
+        out.push({ text: 'OUT ' + pick.OUT.toFixed(1) + '\u00b0C', color: tempColor(pick.OUT) });
+
     let groups = [];
     if (cpu.length) groups.push(cpu);
     if (gpu.length) groups.push(gpu);
+    if (out.length) groups.push(out);
     if (!groups.length) return [{ text: 'ai-rig', color: '#888888' }];
 
     let segs = [];
