@@ -86,13 +86,24 @@ def gpu_percent():
     return None
 
 
-def pump_rpm():
-    """Water-pump tachometer, read from the NCT6798 (asusec ignores it).
+# NCT6798 fan channels that are NOT already exposed by asusec.
+# asusec maps CPU_OPT / USB4 / M.2 / VRME_HS / VRMW_HS; on this board the
+# water pump (fan4) and one extra chassis fan (fan3) live on the NCT6798 only.
+NCT_EXTRA_FANS = {
+    3: "Chassis",
+    4: "PUMP",
+}
 
-    The pump is fan4 on the NCT6798; locate the chip by its hwmon `name`
-    so it keeps working even if hwmon numbering changes after a reboot.
+
+def nct_extra_fans():
+    """Fans that only the NCT6798 exposes (asusec ignores that chip).
+
+    Returns a list of (label, rpm) for the active NCT-extra channels. The
+    chip is located by its hwmon `name` so it survives hwmon renumbering
+    after reboots/reconfiguration.
     """
     import os
+    out = []
     try:
         for entry in os.listdir("/sys/class/hwmon"):
             d = "/sys/class/hwmon/" + entry
@@ -100,14 +111,20 @@ def pump_rpm():
                 with open(d + "/name") as f:
                     if f.read().strip() != "nct6798":
                         continue
-                with open(d + "/fan4_input") as f:
-                    val = int(f.read().strip())
-                return val if val > 0 else None
-            except (OSError, ValueError):
+            except OSError:
                 continue
+            for idx, label in NCT_EXTRA_FANS.items():
+                try:
+                    with open(d + "/fan%d_input" % idx) as f:
+                        val = int(f.read().strip())
+                    if val > 0:
+                        out.append((label, val))
+                except (OSError, ValueError):
+                    pass
+            break  # found the chip
     except Exception:
         pass
-    return None
+    return out
 
 
 def collect():
@@ -139,10 +156,9 @@ def collect():
                 {"label": "CPU fan" if m.group(1) == "CPU_Opt" else m.group(1),
                  "value": int(m.group(2)), "unit": "RPM"}
             )
-    # water pump (NCT6798 fan4; asusec doesn't expose it)
-    pump = pump_rpm()
-    if pump is not None:
-        fans.append({"label": "PUMP", "value": pump, "unit": "RPM"})
+    # fans only the NCT6798 exposes (pump + extra chassis; asusec skips them)
+    for label, val in nct_extra_fans():
+        fans.append({"label": label, "value": val, "unit": "RPM"})
     out = run(
         ["nvidia-smi",
          "--query-gpu=temperature.gpu,fan.speed,utilization.gpu",
