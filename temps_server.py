@@ -86,6 +86,30 @@ def gpu_percent():
     return None
 
 
+def pump_rpm():
+    """Water-pump tachometer, read from the NCT6798 (asusec ignores it).
+
+    The pump is fan4 on the NCT6798; locate the chip by its hwmon `name`
+    so it keeps working even if hwmon numbering changes after a reboot.
+    """
+    import os
+    try:
+        for entry in os.listdir("/sys/class/hwmon"):
+            d = "/sys/class/hwmon/" + entry
+            try:
+                with open(d + "/name") as f:
+                    if f.read().strip() != "nct6798":
+                        continue
+                with open(d + "/fan4_input") as f:
+                    val = int(f.read().strip())
+                return val if val > 0 else None
+            except (OSError, ValueError):
+                continue
+    except Exception:
+        pass
+    return None
+
+
 def collect():
     temps = []
     fans = []
@@ -115,6 +139,10 @@ def collect():
                 {"label": "CPU fan" if m.group(1) == "CPU_Opt" else m.group(1),
                  "value": int(m.group(2)), "unit": "RPM"}
             )
+    # water pump (NCT6798 fan4; asusec doesn't expose it)
+    pump = pump_rpm()
+    if pump is not None:
+        fans.append({"label": "PUMP", "value": pump, "unit": "RPM"})
     out = run(
         ["nvidia-smi",
          "--query-gpu=temperature.gpu,fan.speed,utilization.gpu",
