@@ -109,10 +109,11 @@ def collect():
                 add_temp("OUT", val)
             elif name.startswith("Composite"):
                 add_temp("NVMe", val)
-        m = re.match(r"^\s*(USB4|M\.2):\s+(\d+)\s*RPM", line)
+        m = re.match(r"^\s*(CPU_Opt|USB4|M\.2):\s+(\d+)\s*RPM", line)
         if m and int(m.group(2)) > 0:
             fans.append(
-                {"label": m.group(1), "value": int(m.group(2)), "unit": "RPM"}
+                {"label": "CPU fan" if m.group(1) == "CPU_Opt" else m.group(1),
+                 "value": int(m.group(2)), "unit": "RPM"}
             )
     out = run(
         ["nvidia-smi",
