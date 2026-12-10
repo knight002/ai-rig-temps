@@ -16,9 +16,9 @@ const INTERVAL_MS = 2000;
 const STALE_MS = 6000;
 const DATA_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/data.json`;
 const HIST_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/history.json`;
-// chart geometry: 3 stacked bands. Width is forced wide enough that the
-// largest legend (9 fan entries + title) fits within 2 wrapped lines.
-const CHART_W = 300;
+// chart geometry: 3 stacked bands. Width also sets the dropdown width (the
+// chart is the widest child). 600 = comfortable; legend has plenty of room.
+const CHART_W = 600;
 const CHART_H = 216;
 
 function tempColor(val) {
@@ -389,7 +389,7 @@ export default class AIRigTemps extends Extension {
         // chart lives in the popup's box; removeAll() only destroys
         // PopupMenuItems, so this persists across the per-tick rebuild.
         this._chart = new St.DrawingArea({ x_expand: true });
-        this._chart.set_size_request(CHART_W, CHART_H);
+        this._sizeChart(CHART_W, CHART_H);
         this._chart.connect('repaint', () => this._drawChart());
 
         this._tick();
@@ -453,6 +453,21 @@ export default class AIRigTemps extends Extension {
         } catch (e) {
             log('ai-rigtemps _drawChart failed: ' + e.message);
         }
+    }
+
+    // GNOME 50 (mutter 18) removed St set_size_request(); size the DrawingArea
+    // via whichever of the available APIs exist. All attempts are guarded so a
+    // missing method can never crash the extension.
+    _sizeChart(w, h) {
+        const da = this._chart;
+        if (!da) return;
+        const trySet = (fn) => { try { fn(); } catch (e) {} };
+        trySet(() => { if (da.set_size_request) da.set_size_request(w, h); });
+        trySet(() => { if (da.set_size) da.set_size(w, h); });
+        trySet(() => { if (da.set_width) { da.set_width(w); da.set_height(h); } });
+        trySet(() => { da.width = w; da.height = h; });
+        trySet(() => { da.set_property('min-width', w); da.set_property('min-height', h); });
+        trySet(() => { da.set_property('natural-width', w); da.set_property('natural-height', h); });
     }
 
     _tick() {
