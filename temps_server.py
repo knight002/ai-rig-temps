@@ -87,11 +87,17 @@ def gpu_percent():
 
 
 # NCT6798 fan channels that are NOT already exposed by asusec.
-# asusec maps CPU_OPT / USB4 / M.2 / VRME_HS / VRMW_HS; on this board the
-# water pump (fan4) and one extra chassis fan (fan3) live on the NCT6798 only.
+# Ground truth from the BMC (192.168.0.77) web UI:
+#   W_PUMP+ = 3840 RPM -> nct6798 fan7  (the water pump)
+#   CHA_FAN2/3/4/5 = 240/240/480/720 -> nct6798 fan2/3/4/6 (chassis)
+# asusec already exposes CPU_FAN (its "CPU_Opt"), M.2_FAN, USB4_FAN; those
+# are correct and not duplicated here.
 NCT_EXTRA_FANS = {
-    3: "Chassis",
-    4: "PUMP",
+    2: "CHA_FAN2",
+    3: "CHA_FAN3",
+    4: "CHA_FAN4",
+    6: "CHA_FAN5",
+    7: "PUMP",
 }
 
 
@@ -152,10 +158,8 @@ def collect():
                 add_temp("NVMe", val)
         m = re.match(r"^\s*(CPU_Opt|USB4|M\.2):\s+(\d+)\s*RPM", line)
         if m and int(m.group(2)) > 0:
-            fans.append(
-                {"label": "CPU fan" if m.group(1) == "CPU_Opt" else m.group(1),
-                 "value": int(m.group(2)), "unit": "RPM"}
-            )
+            lbl = {"CPU_Opt": "CPU_FAN", "USB4": "USB4_FAN", "M.2": "M.2_FAN"}[m.group(1)]
+            fans.append({"label": lbl, "value": int(m.group(2)), "unit": "RPM"})
     # fans only the NCT6798 exposes (pump + extra chassis; asusec skips them)
     for label, val in nct_extra_fans():
         fans.append({"label": label, "value": val, "unit": "RPM"})
