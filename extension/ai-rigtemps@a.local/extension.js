@@ -16,9 +16,9 @@ const INTERVAL_MS = 2000;
 const STALE_MS = 6000;
 const DATA_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/data.json`;
 const HIST_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/history.json`;
-// chart geometry: 3 stacked bands. Width also sets the dropdown width (the
-// chart is the widest child). 600 = comfortable; legend has plenty of room.
-const CHART_W = 600;
+// chart geometry: 3 stacked bands. Width is forced wide enough that the
+// largest legend (9 fan entries + title) fits within 2 wrapped lines.
+const CHART_W = 300;
 const CHART_H = 216;
 
 function tempColor(val) {
@@ -126,7 +126,6 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
         vmin -= pad; vmax += pad;
     }
     const span = (vmax - vmin) || 1;
-    const valY = v => y0 + h - ((v - vmin) / span) * h;
 
     // --- legend (wrapped) ---
     cr.setFontSize(fontSz);
@@ -169,6 +168,7 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
     let ph = y0 + h - py0 - 1;
     if (ph <= 2) return;
     let plotX0 = padX, plotW = W - padX * 2;
+    const valY = v => py0 + ph - ((v - vmin) / span) * ph;
     const N = series.length ? Math.max(...series.map(s => s.values.length)) : 0;
     const xAt = i => (N <= 1) ? plotX0 + plotW / 2 : plotX0 + (i / (N - 1)) * plotW;
 
@@ -207,8 +207,8 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
 
 function drawChart(cr, W, H, hist) {
     const bandH = H / 3;
-    drawBand(cr, 0, bandH, W, buildSeries(hist, s => s.temps), 'TEMP °C', null, 10);
-    drawBand(cr, bandH, bandH, W, buildSeries(hist, s => s.fans), 'FANS RPM', null, 200);
+    drawBand(cr, 0, bandH, W, buildSeries(hist, s => s.temps), 'TEMP °C', 100, 0);
+    drawBand(cr, bandH, bandH, W, buildSeries(hist, s => s.fans), 'FANS RPM', 5000, 0);
     drawBand(cr, 2 * bandH, bandH, W, buildSeries(hist, utilGetter), 'USE %', 100, 0);
 }
 
