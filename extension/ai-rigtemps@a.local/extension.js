@@ -146,19 +146,24 @@ function rebuildMenu(menu, data) {
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     }
     if (data.temps) {
+        let w = 0;
+        for (let t of data.temps) w = Math.max(w, String(t.label).length + 1);
         for (let t of data.temps) {
             let v = parseFloat(t.value);
             if (isNaN(v)) continue;
             row('<span foreground="' + tempColor(v) + '">' +
-                esc(t.label).padEnd(7) + v.toFixed(1) + '\u00b0C</span>');
+                esc(t.label).padEnd(w) + v.toFixed(1) + '\u00b0C</span>');
         }
     }
     menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     if (data.fans) {
+        // pad to the longest label + 1, so values never run into the name
+        let w = 0;
+        for (let f of data.fans) w = Math.max(w, String(f.label).length + 1);
         for (let f of data.fans) {
             let suffix = f.unit === '%' ? '%' : ' RPM';
             row('<span foreground="#5dade2">' +
-                esc(f.label).padEnd(7) + f.value + suffix + '</span>');
+                esc(f.label).padEnd(w) + f.value + suffix + '</span>');
         }
     }
 }
