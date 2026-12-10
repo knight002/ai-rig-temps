@@ -7,10 +7,20 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 
+// cairo (for the chart). Available as imports.gi.cairo in the shell context.
+let CairoNS = null;
+try { CairoNS = imports.gi.cairo; } catch (e) { CairoNS = null; }
+
 const INTERVAL_MS = 2000;
 // data older than this (ms) => OFFLINE
 const STALE_MS = 6000;
 const DATA_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/data.json`;
+const HIST_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/history.json`;
+// chart geometry: 3 stacked bands. Width is forced wide enough that the
+// largest legend (9 fan entries + title) fits within 2 wrapped lines.
+const CHART_W = 300;
+const CHART_H = 216;
+
 function tempColor(val) {
     if (val >= 80) return '#e74c3c';
     if (val >= 65) return '#f39c12';
@@ -34,6 +44,175 @@ function usedTotalGib(used, total) {
     let t = Math.round(total).toString();
     return u + '/' + t + 'G';
 }
+
+// ---- chart helpers ----------------------------------------------------
+
+// categorical palette; series within a band get distinct colors by sorted order
+const PALETTE = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#38d9a9',
+                 '#4dabf7', '#66d9e8', '#b197fc', '#e599f7', '#f783ac'];
+
+function hexToRGBA(hex) {
+    return [parseInt(hex.slice(1, 3), 16) / 255,
+            parseInt(hex.slice(3, 5), 16) / 255,
+            parseInt(hex.slice(5, 7), 16) / 255, 1];
+}
+
+function readHistory() {
+    try {
+        let [ok, contents] = GLib.file_get_contents(HIST_PATH);
+        if (!ok || !contents) return [];
+        let d = JSON.parse(contents);
+        return Array.isArray(d) ? d : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+// Build aligned series (one array per label, indexed by sample) from history.
+// getter(sample) -> {label: value} | null
+function buildSeries(hist, getter) {
+    let order = [];
+    let seen = new Set();
+    let data = new Map();
+    hist.forEach((s, idx) => {
+        let d = getter(s);
+        if (!d) return;
+        for (let label of Object.keys(d)) {
+            let v = d[label];
+            if (v == null) continue;
+            if (!seen.has(label)) {
+                seen.add(label);
+                order.push(label);
+                data.set(label, new Array(hist.length).fill(null));
+            }
+            data.get(label)[idx] = v;
+        }
+    });
+    order.sort();
+    return order.map((label, i) => ({
+        label, color: PALETTE[i % PALETTE.length], values: data.get(label),
+    }));
+}
+
+function utilGetter(s) {
+    let o = {};
+    if (s.cpu != null) o.CPU = s.cpu;
+    if (s.gpu != null) o.GPU = s.gpu;
+    if (s.ram != null && s.ramT) o.RAM = 100 * s.ram / s.ramT;
+    if (s.vram != null && s.vramT) o.VRAM = 100 * s.vram / s.vramT;
+    return o;
+}
+
+// Draw one band: legend (wrapped, <=2 lines) + auto-scaled polylines + grid.
+function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
+    const fontSz = 8;
+    const lineH = 10;
+    const padX = 4;
+
+    // --- y range ---
+    let vmin = Infinity, vmax = -Infinity;
+    if (fixedRange) {
+        vmin = 0; vmax = fixedRange;
+    } else {
+        for (let s of series)
+            for (let v of s.values)
+                if (v != null) { if (v < vmin) vmin = v; if (v > vmax) vmax = v; }
+        if (!isFinite(vmin)) { vmin = 0; vmax = 1; }
+        if (vmax - vmin < minSpan) {
+            let c = (vmin + vmax) / 2;
+            vmin = c - minSpan / 2; vmax = c + minSpan / 2;
+        }
+        let pad = (vmax - vmin) * 0.08 || 1;
+        vmin -= pad; vmax += pad;
+    }
+    const span = (vmax - vmin) || 1;
+    const valY = v => y0 + h - ((v - vmin) / span) * h;
+
+    // --- legend (wrapped) ---
+    cr.setFontSize(fontSz);
+    if (CairoNS) {
+        try { cr.selectFontFace('Sans', CairoNS.FontSlant.NORMAL, CairoNS.FontWeight.NORMAL); }
+        catch (e) {}
+    }
+    let items = [{ text: title, color: '#9a9a9a', dot: false }];
+    for (let s of series) items.push({ text: s.label, color: s.color, dot: true });
+
+    let x = padX, line = 0;
+    const baseY = y0 + fontSz + 1;
+    const dotSpace = 9;
+    for (let it of items) {
+        let tw = 0;
+        try { tw = cr.textExtents(it.text).xAdvance; } catch (e) { tw = it.text.length * fontSz * 0.55; }
+        let entryW = (it.dot ? dotSpace : 0) + tw + 8;
+        if (x + entryW > W - padX && x > padX) {
+            x = padX; line++;
+            if (line >= 2) break; // drop overflow
+        }
+        let by = baseY + line * lineH;
+        if (it.dot) {
+            let [r, g, b] = hexToRGBA(it.color);
+            cr.setSourceRGBA(r, g, b, 1);
+            cr.arc(x + 3, by - fontSz * 0.32, 2.4, 0, Math.PI * 2);
+            cr.fill();
+            x += dotSpace;
+        }
+        let [r, g, b] = hexToRGBA(it.color);
+        cr.setSourceRGBA(r, g, b, it.dot ? 1 : 0.9);
+        cr.moveTo(x, by);
+        cr.showText(it.text);
+        x += tw + 8;
+    }
+    const legendH = (line + 1) * lineH + 2;
+
+    // --- plot area ---
+    let py0 = y0 + legendH;
+    let ph = y0 + h - py0 - 1;
+    if (ph <= 2) return;
+    let plotX0 = padX, plotW = W - padX * 2;
+    const N = series.length ? Math.max(...series.map(s => s.values.length)) : 0;
+    const xAt = i => (N <= 1) ? plotX0 + plotW / 2 : plotX0 + (i / (N - 1)) * plotW;
+
+    // faint grid (top / middle / bottom)
+    cr.setLineWidth(1);
+    cr.setSourceRGBA(1, 1, 1, 0.07);
+    for (let gy of [py0, py0 + ph / 2, py0 + ph]) {
+        cr.moveTo(plotX0, gy); cr.lineTo(plotX0 + plotW, gy);
+    }
+    cr.stroke();
+
+    // series lines
+    cr.setLineJoin(1); // round
+    cr.setLineCap(1);
+    cr.setLineWidth(1.4);
+    for (let s of series) {
+        let [r, g, b] = hexToRGBA(s.color);
+        cr.setSourceRGBA(r, g, b, 1);
+        let pen = false, lastX = 0, lastY = 0;
+        for (let i = 0; i < s.values.length; i++) {
+            let v = s.values[i];
+            if (v == null) { pen = false; continue; }
+            let px = xAt(i), py = valY(v);
+            if (!pen) { cr.moveTo(px, py); pen = true; }
+            else cr.lineTo(px, py);
+            lastX = px; lastY = py;
+        }
+        cr.stroke();
+        // current-value dot at the last valid sample
+        if (pen) {
+            cr.arc(lastX, lastY, 2, 0, Math.PI * 2);
+            cr.fill();
+        }
+    }
+}
+
+function drawChart(cr, W, H, hist) {
+    const bandH = H / 3;
+    drawBand(cr, 0, bandH, W, buildSeries(hist, s => s.temps), 'TEMP °C', null, 10);
+    drawBand(cr, bandH, bandH, W, buildSeries(hist, s => s.fans), 'FANS RPM', null, 200);
+    drawBand(cr, 2 * bandH, bandH, W, buildSeries(hist, utilGetter), 'USE %', 100, 0);
+}
+
+// ---------------------------------------------------------------------------
 
 // Build the bar as a list of {text,color} segments (CPU group | GPU group).
 // Colors are applied via per-label CSS `style`, which is the reliable way to
@@ -157,7 +336,6 @@ function rebuildMenu(menu, data) {
     }
     menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     if (data.fans) {
-        // pad to the longest label + 1, so values never run into the name
         let w = 0;
         for (let f of data.fans) w = Math.max(w, String(f.label).length + 1);
         for (let f of data.fans) {
@@ -173,7 +351,9 @@ export default class AIRigTemps extends Extension {
         super(metadata);
         this._indicator = null;
         this._barBox = null;
+        this._chart = null;
         this._timerId = null;
+        this._history = [];
         this._lastGoodTs = 0;
     }
 
@@ -206,6 +386,12 @@ export default class AIRigTemps extends Extension {
         // first (leftmost) item in the right box => "widget | system icons"
         rightBox.insert_child_at_index(this._indicator.container, 0);
 
+        // chart lives in the popup's box; removeAll() only destroys
+        // PopupMenuItems, so this persists across the per-tick rebuild.
+        this._chart = new St.DrawingArea({ x_expand: true });
+        this._chart.set_size_request(CHART_W, CHART_H);
+        this._chart.connect('repaint', () => this._drawChart());
+
         this._tick();
         this._timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, INTERVAL_MS,
             () => { this._tick(); return true; });
@@ -222,6 +408,15 @@ export default class AIRigTemps extends Extension {
             this._indicator = null;
         }
         this._barBox = null;
+        this._chart = null;
+    }
+
+    // Ensure the chart is parented into the popup box (menu may be lazy).
+    _ensureChartInMenu() {
+        if (!this._chart || !this._indicator || !this._indicator.menu) return;
+        let box = this._indicator.menu.box;
+        if (box && this._chart.get_parent() !== box)
+            box.add_child(this._chart);
     }
 
     // Rebuild the bar from a list of {text,color} segments, each its own
@@ -248,18 +443,35 @@ export default class AIRigTemps extends Extension {
         }
     }
 
+    _drawChart() {
+        if (!this._chart) return;
+        try {
+            let cr = this._chart.get_context();
+            let [W, H] = this._chart.get_surface_size();
+            if (W < 4 || H < 4) return;
+            drawChart(cr, W, H, this._history || []);
+        } catch (e) {
+            log('ai-rigtemps _drawChart failed: ' + e.message);
+        }
+    }
+
     _tick() {
         let data = readData();
         let now = nowEpochMs();
         let fresh = data && (now - (data.ts * 1000)) < STALE_MS;
 
+        this._ensureChartInMenu();
+        this._history = readHistory();
+
         if (!fresh) {
             this._setBar([{ text: 'ai-rig OFFLINE', color: '#e74c3c' }]);
+            if (this._chart) this._chart.queue_repaint();
             return;
         }
 
         this._lastGoodTs = now;
         this._setBar(barSegments(data));
+        if (this._chart) this._chart.queue_repaint();
         try {
             if (this._indicator && this._indicator.menu)
                 rebuildMenu(this._indicator.menu, data);
