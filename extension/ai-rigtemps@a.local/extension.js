@@ -16,9 +16,9 @@ const INTERVAL_MS = 2000;
 const STALE_MS = 6000;
 const DATA_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/data.json`;
 const HIST_PATH = `${GLib.get_user_cache_dir()}/ai-rigtemps/history.json`;
-// chart geometry: 3 stacked bands. Width is forced wide enough that the
-// largest legend (9 fan entries + title) fits within 2 wrapped lines.
-const CHART_W = 300;
+// chart geometry: single overlay plot; 3 scales (temps 0-100C, fans 0-5000
+// RPM, util 0-100%) share one plot area. Width also sets the dropdown width.
+const CHART_W = 600;
 const CHART_H = 216;
 
 function tempColor(val) {
@@ -103,41 +103,39 @@ function utilGetter(s) {
     return o;
 }
 
-// Draw one band: legend (wrapped, <=2 lines) + auto-scaled polylines + grid.
-function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
+// Draw the chart: ONE plot area with all series overlaid. Each group
+// (temps / fans / util) is normalised against its own fixed scale, so three
+// scales share a single chart. Legend wraps over <=3 lines.
+function drawChart(cr, W, H, hist) {
+    const groups = [
+        { title: 'TEMP °C',  range: 100,  series: buildSeries(hist, s => s.temps) },
+        { title: 'FANS RPM', range: 5000, series: buildSeries(hist, s => s.fans) },
+        { title: 'USE %',    range: 100,  series: buildSeries(hist, utilGetter) },
+    ];
+    const all = [];
+    for (const g of groups)
+        for (const s of g.series) all.push({ label: s.label, values: s.values, range: g.range });
+    // distinct colors across the whole legend
+    all.forEach((s, i) => { s.color = PALETTE[i % PALETTE.length]; });
+
     const fontSz = 8;
     const lineH = 10;
     const padX = 4;
 
-    // --- y range ---
-    let vmin = Infinity, vmax = -Infinity;
-    if (fixedRange) {
-        vmin = 0; vmax = fixedRange;
-    } else {
-        for (let s of series)
-            for (let v of s.values)
-                if (v != null) { if (v < vmin) vmin = v; if (v > vmax) vmax = v; }
-        if (!isFinite(vmin)) { vmin = 0; vmax = 1; }
-        if (vmax - vmin < minSpan) {
-            let c = (vmin + vmax) / 2;
-            vmin = c - minSpan / 2; vmax = c + minSpan / 2;
-        }
-        let pad = (vmax - vmin) * 0.08 || 1;
-        vmin -= pad; vmax += pad;
-    }
-    const span = (vmax - vmin) || 1;
-
-    // --- legend (wrapped) ---
+    // --- legend (wrapped; group titles are plain entries) ---
     cr.setFontSize(fontSz);
     if (CairoNS) {
         try { cr.selectFontFace('Sans', CairoNS.FontSlant.NORMAL, CairoNS.FontWeight.NORMAL); }
         catch (e) {}
     }
-    let items = [{ text: title, color: '#9a9a9a', dot: false }];
-    for (let s of series) items.push({ text: s.label, color: s.color, dot: true });
+    let items = [];
+    for (const g of groups) {
+        items.push({ text: g.title, color: '#9a9a9a', dot: false });
+        for (const s of g.series) items.push({ text: s.label, color: s.color, dot: true });
+    }
 
     let x = padX, line = 0;
-    const baseY = y0 + fontSz + 1;
+    const baseY = fontSz + 1;
     const dotSpace = 9;
     for (let it of items) {
         let tw = 0;
@@ -145,7 +143,7 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
         let entryW = (it.dot ? dotSpace : 0) + tw + 8;
         if (x + entryW > W - padX && x > padX) {
             x = padX; line++;
-            if (line >= 2) break; // drop overflow
+            if (line >= 3) break; // drop overflow
         }
         let by = baseY + line * lineH;
         if (it.dot) {
@@ -163,13 +161,12 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
     }
     const legendH = (line + 1) * lineH + 2;
 
-    // --- plot area ---
-    let py0 = y0 + legendH;
-    let ph = y0 + h - py0 - 1;
+    // --- single plot area; each series normalised against its own range ---
+    const py0 = legendH;
+    const ph = H - py0 - 1;
     if (ph <= 2) return;
-    let plotX0 = padX, plotW = W - padX * 2;
-    const valY = v => py0 + ph - ((v - vmin) / span) * ph;
-    const N = series.length ? Math.max(...series.map(s => s.values.length)) : 0;
+    const plotX0 = padX, plotW = W - padX * 2;
+    const N = all.length ? Math.max(...all.map(s => s.values.length)) : 0;
     const xAt = i => (N <= 1) ? plotX0 + plotW / 2 : plotX0 + (i / (N - 1)) * plotW;
 
     // faint grid (top / middle / bottom)
@@ -184,14 +181,15 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
     cr.setLineJoin(1); // round
     cr.setLineCap(1);
     cr.setLineWidth(1.4);
-    for (let s of series) {
+    for (let s of all) {
         let [r, g, b] = hexToRGBA(s.color);
         cr.setSourceRGBA(r, g, b, 1);
         let pen = false, lastX = 0, lastY = 0;
         for (let i = 0; i < s.values.length; i++) {
             let v = s.values[i];
             if (v == null) { pen = false; continue; }
-            let px = xAt(i), py = valY(v);
+            let vv = v > s.range ? s.range : (v < 0 ? 0 : v); // clamp to scale
+            let px = xAt(i), py = py0 + ph - (vv / s.range) * ph;
             if (!pen) { cr.moveTo(px, py); pen = true; }
             else cr.lineTo(px, py);
             lastX = px; lastY = py;
@@ -203,13 +201,6 @@ function drawBand(cr, y0, h, W, series, title, fixedRange, minSpan) {
             cr.fill();
         }
     }
-}
-
-function drawChart(cr, W, H, hist) {
-    const bandH = H / 3;
-    drawBand(cr, 0, bandH, W, buildSeries(hist, s => s.temps), 'TEMP °C', 100, 0);
-    drawBand(cr, bandH, bandH, W, buildSeries(hist, s => s.fans), 'FANS RPM', 5000, 0);
-    drawBand(cr, 2 * bandH, bandH, W, buildSeries(hist, utilGetter), 'USE %', 100, 0);
 }
 
 // ---------------------------------------------------------------------------
